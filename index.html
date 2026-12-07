@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SB Matanao – Legislative Tracking System</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
+<style>
+:root{--acc:#0a66c2;--onacc:#fff;--ink:#191919;--bg:#f4f2ee;--r:999px}
+body{background:var(--bg);color:var(--ink);font-family:-apple-system,system-ui,"Segoe UI",Roboto,sans-serif}
+.btn{background:var(--acc);color:var(--onacc);border-radius:var(--r);padding:.4rem 1rem;font-weight:600;font-size:.875rem}
+.btn2{border:1px solid #d0d0d0;background:#fff;color:#222;border-radius:var(--r);padding:.35rem .9rem;font-size:.875rem;font-weight:600}
+.tick{display:inline-block;padding-left:100%;animation:tk 30s linear infinite}.tickw:hover .tick{animation-play-state:paused}
+@keyframes tk{to{transform:translateX(-100%)}}
+.pulse{animation:pl 1.6s infinite}@keyframes pl{0%{box-shadow:0 0 0 0 rgba(209,26,42,.6)}70%{box-shadow:0 0 0 8px transparent}100%{box-shadow:0 0 0 0 transparent}}
+@media (prefers-reduced-motion:reduce){.tick,.pulse{animation:none}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect,useRef}=React;
+/* =====================================================================
+   FIREBASE SETUP  -  paste your own values between the quotes.
+   (Firebase console > Project settings > Your apps > Web app > Config)
+   Leave the apiKey as "PASTE_API_KEY" to run in "Local only" mode.
+   ===================================================================== */
+const FIREBASE_CONFIG={
+  apiKey:"AIzaSyDYoOHR-dZnA_ulUCEZy5o2uVeLHEbP6SQ",
+  authDomain:"sbsts3.firebaseapp.com",
+  databaseURL:"https://sbsts3-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId:"sbsts3",
+  storageBucket:"sbsts3.firebasestorage.app",
+  messagingSenderId:"787023822287",
+  appId:"1:787023822287:web:aac30a5b577fb20788a6ba"
+};
+/* Your private "room" name. Every device that uses the same name sees the same data.
+   Use a long random word (letters, numbers, - and _ only). Change it before you publish. */
+const SYNC_ROOM="sbm-bc4373bd60e4fe57";
+const ROOT=SYNC_ROOM+"/data",FROOT=SYNC_ROOM+"/files";
+/* The MAIN ADMINISTRATOR's Google account. Only this account can add other people (the gear button). */
+const MAIN_ADMIN="pjjakeprocorato@gmail.com";
+const ekey=e=>(e||"").toLowerCase().replace(/\./g,",");
+let fdb=null,FB_WHY="";
+try{
+  if(!window.firebase)FB_WHY="The Firebase scripts did not load. Check your internet connection or turn off ad blockers for this page.";
+  else if(!FIREBASE_CONFIG.apiKey||/^PASTE/.test(FIREBASE_CONFIG.apiKey))FB_WHY="The apiKey in FIREBASE_CONFIG has not been filled in.";
+  else if(!FIREBASE_CONFIG.databaseURL||/YOUR-PROJECT/.test(FIREBASE_CONFIG.databaseURL))FB_WHY="The databaseURL in FIREBASE_CONFIG has not been filled in.";
+  else{firebase.initializeApp(FIREBASE_CONFIG);fdb=firebase.database();}
+}catch(e){FB_WHY="Firebase could not start: "+e.message;console.error("Firebase init failed",e)}
+const GROUPS={"Local Legislative Measures":["Ordinance","Resolution","Proposed Ordinance","Proposed Resolution","Draft Ordinance","Draft Resolution","Barangay Ordinance","Barangay Resolution","SP Resolution","Quasi-Judicial Matter"],"Sangguniang Proceedings":["Journal of Proceedings","Minutes","Committee Report","Privilege Speech"],"Communications & Executive Issuances":["Executive Order","Office Order","Memorandum","Endorsement","Letter"]};
+const TYPES=Object.values(GROUPS).flat();
+const STATUS=[["Received","p"],["Referred to Committee","p"],["Committee Hearing","p"],["Committee Report Submitted","p"],["First Reading","p"],["Second Reading","p"],["Third Reading","p"],["For Mayor's Action","p"],["Forwarded to SP for Review","p"],["Approved / Enacted","ok"],["Adopted / Signed","ok"],["Disapproved / Vetoed","bad"],["Returned / Withdrawn","bad"],["Noted / Filed","n"],["Archived","n"]];
+const SC=Object.fromEntries(STATUS);
+const CATS={Session:"#0a66c2",Meeting:"#7a3fbf","Site Visit":"#057642",Event:"#c2570c","Public Hearing":"#b3243b"};
+const PILL={p:"bg-amber-100 text-amber-800",ok:"bg-green-100 text-green-800",bad:"bg-red-100 text-red-700",n:"bg-slate-200 text-slate-700"};
+const FONTS={"":"Default",Georgia:"Georgia","Times New Roman":"Times New Roman",Arial:"Arial",Verdana:"Verdana","Courier New":"Courier New"};
+const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const fmt=d=>d?new Date(d+"T00:00:00").toLocaleDateString("en-PH",{year:"numeric",month:"short",day:"numeric"}):"—";
+const sha=async t=>{try{return[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode("sbm|"+t)))].map(x=>x.toString(16).padStart(2,"0")).join("")}catch(e){return btoa(t)}};
+const fin=s=>["ok","bad","n"].includes(SC[s]);
+const due=(x,L)=>{if(!x.deadline||x.halted||fin(x.status))return null;const d=Math.round((new Date(x.deadline)-new Date(today()))/864e5);return{d,over:d<0,near:d>=0&&d<=L}};
+const dtxt=i=>i.over?`overdue by ${-i.d} day(s)`:i.d===0?"due today":`due in ${i.d} day(s)`;
+const addrs=t=>(t||"").split(/[;,\s]+/).filter(a=>a.includes("@")).join(",");
+const DEF={recs:[],comms:[],evs:[],ann:[],theme:{},auth:{admin:"",user:""},mail:{lead:3,sig:"Secretary to the Sangguniang Bayan, Matanao, Davao del Sur"}};
+
+function useLS(k,d){const[v,s]=useState(()=>{try{return{...d,...JSON.parse(localStorage.getItem(k)||"{}")}}catch(e){return d}});
+  useEffect(()=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){alert("Browser storage is full. Remove the background image.")}},[v]);return[v,s];}
+const ICONS={"X": "<path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/>", "Search": "<circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/>", "ChevronDown": "<path d=\"m6 9 6 6 6-6\"/>", "Bell": "<path d=\"M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9\"/><path d=\"M10.3 21a1.94 1.94 0 0 0 3.4 0\"/>", "Calendar": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"4\" rx=\"2\"/><path d=\"M16 2v4M8 2v4M3 10h18\"/>", "Users": "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><path d=\"M22 21v-2a4 4 0 0 0-3-3.87\"/><path d=\"M16 3.13a4 4 0 0 1 0 7.75\"/>", "Mail": "<rect width=\"20\" height=\"16\" x=\"2\" y=\"4\" rx=\"2\"/><path d=\"m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7\"/>", "LogOut": "<path d=\"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4\"/><path d=\"m16 17 5-5-5-5\"/><path d=\"M21 12H9\"/>", "Download": "<path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><path d=\"m7 10 5 5 5-5\"/><path d=\"M12 15V3\"/>", "Pencil": "<path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/>", "Settings": "<circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z\"/>", "Megaphone": "<path d=\"m3 11 18-5v12L3 14v-3z\"/><path d=\"M11.6 16.8a3 3 0 1 1-5.8-1.6\"/>", "Palette": "<circle cx=\"13.5\" cy=\"6.5\" r=\".5\"/><circle cx=\"17.5\" cy=\"10.5\" r=\".5\"/><circle cx=\"8.5\" cy=\"7.5\" r=\".5\"/><circle cx=\"6.5\" cy=\"12.5\" r=\".5\"/><path d=\"M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z\"/>", "FolderOpen": "<path d=\"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2\"/>"};
+const Ic=({n,s=16})=><svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="inline-block align-middle" dangerouslySetInnerHTML={{__html:ICONS[n]||""}}/>;
+const Pill=({c,children})=><span className={`px-2 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${PILL[c]||PILL.n}`}>{children}</span>;
+const Modal=({t,x,children})=><div className="fixed inset-0 z-40 bg-black/50 overflow-auto p-3 flex justify-center items-start" onClick={x}><div className="bg-white text-black rounded-lg w-full max-w-xl p-5 my-6" onClick={e=>e.stopPropagation()}><div className="flex justify-between mb-3"><h2 className="text-lg font-bold">{t}</h2><button onClick={x}><Ic n="X"/></button></div>{children}</div></div>;
+const In=({l,...p})=><label className="block text-xs text-slate-500">{l}<input className="w-full border rounded px-2 py-1.5 text-sm text-black mt-0.5 bg-white" {...p}/></label>;
+const Sel=({l,o,...p})=><label className="block text-xs text-slate-500">{l}<select className="w-full border rounded px-2 py-1.5 text-sm text-black mt-0.5 bg-white" {...p}>{o.map(v=><option key={v}>{v}</option>)}</select></label>;
+const TA=({l,...p})=><label className="block text-xs text-slate-500">{l}<textarea rows="4" className="w-full border rounded px-2 py-1.5 text-sm text-black mt-0.5 bg-white" {...p}/></label>;
+const Foot=({x,ok,label="Save"})=><div className="flex justify-end gap-2 mt-4"><button className="btn2" onClick={x}>Cancel</button><button className="btn" onClick={ok}>{label}</button></div>;
+const bnd=(f,setF)=>k=>({value:f[k]||"",onChange:e=>setF({...f,[k]:e.target.value})});
+
+function RecForm({r,comms,onSave,x}){
+  const[f,setF]=useState({type:TYPES[0],status:"Received",dateFiled:today(),history:[],...r}),[note,setNote]=useState(""),b=bnd(f,setF);
+  const save=()=>{if(!(f.title||"").trim())return alert("Please enter a title.");const ch=!r?.id||r.status!==f.status||note;
+    onSave({...f,history:ch?[...(f.history||[]),{date:today(),status:f.status,note}]:f.history});};
+  return <Modal t={r?.id?"Edit measure":"New measure"} x={x}><div className="grid grid-cols-2 gap-3">
+    <Sel l="Measure type" o={TYPES} {...b("type")}/><In l="Measure No." {...b("number")}/>
+    <div className="col-span-2"><In l="Title / subject *" {...b("title")}/></div>
+    <In l="Author / sender" {...b("author")}/><In l="Committee name" list="cl" {...b("committee")}/>
+    <datalist id="cl">{comms.map(c=><option key={c.id}>{c.name}</option>)}</datalist>
+    <In l="Date started / filed" type="date" {...b("dateFiled")}/><In l="Session date" type="date" {...b("session")}/>
+    <In l="Deadline" type="date" {...b("deadline")}/><Sel l="Status" o={STATUS.map(s=>s[0])} {...b("status")}/>
+    <div className="col-span-2"><In l="Action note (saved to history)" value={note} onChange={e=>setNote(e.target.value)}/></div>
+    <div className="col-span-2"><In l="Remarks" {...b("remarks")}/></div></div><Foot x={x} ok={save}/></Modal>;
+}
+function EvForm({r,onSave,onDel,x,ro}){
+  const[f,setF]=useState({category:"Session",date:today(),...r}),b=bnd(f,setF);
+  return <Modal t={ro?"Schedule details":r?.id?"Edit schedule":"Add schedule"} x={x}><fieldset disabled={ro} className="grid grid-cols-2 gap-3">
+    <div className="col-span-2"><In l="What (title) *" {...b("title")}/></div><Sel l="Category" o={Object.keys(CATS)} {...b("category")}/><In l="Date *" type="date" {...b("date")}/>
+    <In l="Start time" type="time" {...b("start")}/><In l="End time" type="time" {...b("end")}/>
+    <div className="col-span-2"><In l="Where (venue / place to visit)" {...b("venue")}/></div><div className="col-span-2"><TA l="Agenda / notes" {...b("notes")}/></div></fieldset>
+    {!ro&&<div className="flex gap-2 mt-4">{r?.id&&<button className="btn2 text-red-700" onClick={()=>onDel(r.id)}>Delete</button>}<span className="flex-1"/><button className="btn2" onClick={x}>Cancel</button><button className="btn" onClick={()=>f.title&&f.date?onSave(f):alert("Title and date are required.")}>Save</button></div>}</Modal>;
+}
+function ComForm({r,onSave,x}){
+  const[f,setF]=useState({members:[],...r}),b=bnd(f,setF);
+  return <Modal t={r?.id?"Edit committee":"Add committee"} x={x}><div className="grid grid-cols-2 gap-3">
+    <div className="col-span-2"><In l="Committee name *" {...b("name")}/></div><In l="Chairperson" {...b("chair")}/><In l="Vice-Chairperson" {...b("vice")}/>
+    <div className="col-span-2"><In l="Committee email(s) for notifications (comma separated)" {...b("email")}/></div>
+    <div className="col-span-2"><TA l="Members (one per line)" value={(f.members||[]).join("\n")} onChange={e=>setF({...f,members:e.target.value.split("\n")})}/></div></div>
+    <Foot x={x} ok={()=>f.name?.trim()?onSave({...f,members:f.members.map(m=>m.trim()).filter(Boolean)}):alert("Enter the committee name.")}/></Modal>;
+}
+function Cal({evs,admin,open}){
+  const[m,setM]=useState(()=>{const d=new Date();d.setDate(1);return d}),t=today(),y=m.getFullYear(),mo=m.getMonth(),st=new Date(y,mo,1-new Date(y,mo,1).getDay());
+  const days=[...Array(42)].map((_,i)=>{const d=new Date(st.getFullYear(),st.getMonth(),st.getDate()+i);return[d,`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`]});
+  const srt=(a,b)=>(a.date+(a.start||"")).localeCompare(b.date+(b.start||""));
+  return <div className="bg-white rounded-lg border"><div className="flex items-center gap-2 p-3"><h3 className="flex-1 font-bold text-lg">{m.toLocaleDateString("en-PH",{month:"long",year:"numeric"})}</h3>
+    <button className="btn2" onClick={()=>setM(new Date(y,mo-1,1))}>‹</button><button className="btn2" onClick={()=>{const d=new Date();d.setDate(1);setM(d)}}>Today</button><button className="btn2" onClick={()=>setM(new Date(y,mo+1,1))}>›</button>
+    {admin&&<button className="btn" onClick={()=>open({})}>+ Add</button>}</div>
+    <div className="grid grid-cols-7 border-t text-xs">{["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map(d=><div key={d} className="p-1 text-center text-slate-500 font-semibold border-b">{d}</div>)}
+    {days.map(([d,k])=><div key={k} onClick={()=>admin&&open({date:k})} className={`min-h-[70px] border-b border-r p-1 overflow-hidden ${d.getMonth()!==mo?"opacity-40":""} ${admin?"cursor-pointer hover:bg-slate-50":""}`}>
+      <span className={`inline-block px-1.5 rounded-full ${k===t?"bg-[var(--acc)] text-white font-bold":"text-slate-500"}`}>{d.getDate()}</span>
+      {evs.filter(e=>e.date===k).sort(srt).slice(0,3).map(e=><div key={e.id} onClick={ev=>{ev.stopPropagation();open(e)}} style={{background:CATS[e.category]}} className="text-white rounded px-1 mt-0.5 truncate cursor-pointer">{e.start?e.start+" ":""}{e.title}</div>)}</div>)}</div></div>;
+}
+
+function Login({S,setS,ok,owner}){
+  const[r,setR]=useState("user"),[p,setP]=useState(""),[e,setE]=useState("");
+  const go=async()=>{const h=await sha(p);if(r==="admin"){if(!S.auth.admin){if(p.length<4)return setE("Use at least 4 characters.");setS(s=>({...s,auth:{...s.auth,admin:h}}));return ok("admin");}
+    return h===S.auth.admin?ok("admin"):setE("Incorrect passcode.");}
+    return !S.auth.user||h===S.auth.user?ok("user"):setE("Incorrect passcode.");};
+  return <div className="fixed inset-0 z-50 grid place-items-center p-4" style={{background:"var(--bg)"}}><div className="bg-white text-black rounded-lg border p-6 w-full max-w-sm text-center">
+    <div className="mx-auto w-12 h-12 rounded bg-[var(--acc)] text-white grid place-items-center font-extrabold mb-2">SB</div>
+    <h1 className="text-xl font-bold">Sangguniang Bayan of Matanao</h1><p className="text-sm text-slate-500">Legislative Tracking System</p>
+    <div className="flex gap-2 my-3">{["admin","user"].map(k=><button key={k} onClick={()=>{setR(k);setE("")}} className={`btn2 flex-1 ${r===k?"!bg-[var(--acc)] !text-white":""}`}>{k==="admin"?"Administrator":"User"}</button>)}</div>
+    {(r==="admin"||S.auth.user)&&<input type="password" value={p} onChange={e=>setP(e.target.value)} onKeyDown={e=>e.key==="Enter"&&go()} placeholder={r==="admin"&&!S.auth.admin?"Create administrator passcode":"Passcode"} className="w-full border rounded px-3 py-2 mb-2"/>}
+    <p className="text-xs text-slate-500">{r==="admin"?(S.auth.admin?"Enter the administrator passcode.":"First time: create your administrator passcode."):(S.auth.user?"Enter the user passcode.":"No passcode required.")}</p>
+    <p className="text-red-600 text-sm min-h-[20px]">{e}</p><button className="btn w-full" onClick={go}>{r==="admin"&&!S.auth.admin?"Create passcode & sign in":"Sign in"}</button>
+    <p className="text-xs text-slate-500 mt-3">Admins edit everything. Users view, download, upload and edit measures.</p></div></div>;
+}
+
+
+Object.assign(ICONS,{Folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',Upload:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',Paperclip:'<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',Archive:'<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>'});
+/* file storage (IndexedDB) */
+const idb=()=>new Promise((res,rej)=>{const r=indexedDB.open("sbm_files",1);r.onupgradeneeded=()=>r.result.createObjectStore("f");r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+const lput=async(k,b)=>{const d=await idb();return new Promise((res,rej)=>{const t=d.transaction("f","readwrite");t.objectStore("f").put(b,k);t.oncomplete=res;t.onerror=()=>rej(t.error)})};
+const lget=async k=>{const d=await idb();return new Promise((res,rej)=>{const q=d.transaction("f").objectStore("f").get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})};
+const ldel=async k=>{try{const d=await idb();return new Promise(res=>{const t=d.transaction("f","readwrite");t.objectStore("f").delete(k);t.oncomplete=res;t.onerror=res})}catch(e){}};
+const toB64=b=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(b)});
+const fput=async(k,b)=>{await lput(k,b);if(!fdb)return;
+  if(b.size>1.5e6){alert(`"${b.name||"This file"}" is larger than 1.5 MB, so it is stored on this device only.`);return}
+  try{await fdb.ref(FROOT+"/"+k).set(JSON.stringify({n:b.name,t:b.type,d:await toB64(b)}))}catch(e){alert("Could not sync the file: "+e.message)}};
+const fget=async k=>{let b=null;try{b=await lget(k)}catch(e){}if(b||!fdb)return b;
+  const sn=await fdb.ref(FROOT+"/"+k).get();if(!sn.exists())return null;const bl=await(await fetch(JSON.parse(sn.val()).d)).blob();try{await lput(k,bl)}catch(e){}return bl};
+const fdel=async k=>{await ldel(k);if(fdb){try{await fdb.ref(FROOT+"/"+k).remove()}catch(e){}}};
+const saveBlob=(b,n)=>{const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)};
+const dlFile=async x=>{try{const b=await fget(x.fileId);b?saveBlob(b,x.fileName):alert("File not found in this browser.")}catch(e){alert("Could not read the file.")}};
+const AR=["Ordinance","Resolution","Barangay Ordinance","Barangay Resolution","SP Resolution"];
+const RULES=[["sp resolution","SP Resolution"],["panlalawigan","SP Resolution"],["barangay ordinance","Barangay Ordinance"],["barangay resolution","Barangay Resolution"],["proposed ordinance","Proposed Ordinance"],["proposed resolution","Proposed Resolution"],["draft ordinance","Draft Ordinance"],["draft resolution","Draft Resolution"],["ordinance","Ordinance"],["resolution","Resolution"],["quasi","Quasi-Judicial Matter"],["committee report","Committee Report"],["journal","Journal of Proceedings"],["minutes","Minutes"],["executive order","Executive Order"],["office order","Office Order"],["memorandum","Memorandum"],["memo","Memorandum"],["endorsement","Endorsement"],["indorsement","Endorsement"],["privilege","Privilege Speech"],["letter","Letter"]];
+const guess=t=>{t=t.toLowerCase();return(RULES.find(([k])=>t.includes(k))||[0,"Letter"])[1]};
+const Bar=({t,x})=><div className="flex items-center justify-between mb-2"><h2 className="font-bold text-lg">{t}</h2><button className="btn2" onClick={x} aria-label={"Close "+t}><Ic n="X"/> Close</button></div>;
+const FbLogin=({fuser,guest,out})=>{
+  const[msg,setMsg]=useState("");
+  const go=async()=>{setMsg("");const p=new firebase.auth.GoogleAuthProvider();p.setCustomParameters({prompt:"select_account"});
+    try{await firebase.auth().signInWithPopup(p)}catch(e){if(e.code==="auth/popup-blocked"||e.code==="auth/operation-not-supported-in-this-environment")firebase.auth().signInWithRedirect(p);else if(e.code!=="auth/popup-closed-by-user")setMsg(e.message)}};
+  return <div className="fixed inset-0 z-50 grid place-items-center p-4" style={{background:"var(--bg)"}}><div className="bg-white text-black rounded-lg border p-6 w-full max-w-sm text-center">
+    <div className="mx-auto w-12 h-12 rounded bg-[var(--acc)] text-white grid place-items-center font-extrabold mb-2">SB</div>
+    <h1 className="text-xl font-bold">Sangguniang Bayan of Matanao</h1><p className="text-sm text-slate-500 mb-3">Legislative Tracking System</p>
+    {fuser?<><p className="text-sm">Signed in as <b className="break-all">{fuser.email}</b>{fuser.emailVerified?"":" (email not verified)"}</p><p className="text-xs text-slate-500">The page expects: <b className="break-all">{MAIN_ADMIN}</b></p><p className="text-sm text-amber-700 my-2">This account is not approved. If it is not the account above, click Sign out, then choose the right Google account in the pop-up.</p><button className="btn2 w-full" onClick={out}>Sign out</button></>
+    :<><button className="btn w-full mb-2" onClick={go}>Sign in with Google</button><p className="text-sm text-red-600 min-h-[20px]">{msg}</p><button className="text-sm text-[var(--acc)] font-semibold" onClick={guest}>Continue as guest (view only)</button>
+      <p className="text-xs text-slate-500 mt-3">Administrators edit everything. Approved users view, download, upload and edit measures. Guests can only view and download.</p></>}</div></div>;
+};
+const TeamBox=()=>{
+  const{close,roles}=React.useContext(Ctx),[e,setE]=useState(""),[r,setR]=useState("user");
+  const add=()=>{const m=e.trim().toLowerCase();if(!/^\S+@\S+\.\S+$/.test(m))return alert("Enter a valid email address.");fdb.ref(SYNC_ROOM+"/roles/"+ekey(m)).set(r).catch(x=>alert("Not saved: "+x.message));setE("")};
+  return <Modal t="Team access" x={close}><p className="text-xs text-slate-500 mb-2">Only the Google accounts listed here can edit. Main administrator: <b>{MAIN_ADMIN}</b></p>
+    {Object.entries(roles).map(([k,v])=><div key={k} className="flex items-center gap-2 border-b py-1.5 text-sm"><span className="flex-1 break-all">{k.replace(/,/g,".")}</span><Pill c={v==="admin"?"ok":"n"}>{v}</Pill><button className="btn2" onClick={()=>fdb.ref(SYNC_ROOM+"/roles/"+k).remove()}>Remove</button></div>)}
+    {!Object.keys(roles).length&&<p className="text-sm text-slate-500">No one added yet.</p>}
+    <div className="grid grid-cols-[1fr_auto_auto] gap-2 mt-3"><input className="border rounded px-2 py-1.5 text-sm" placeholder="Google email address" value={e} onChange={x=>setE(x.target.value)}/><select className="border rounded px-2 py-1.5 text-sm bg-white" value={r} onChange={x=>setR(x.target.value)}><option value="user">User</option><option value="admin">Admin</option></select><button className="btn" onClick={add}>Add</button></div>
+    <div className="flex justify-end mt-4"><button className="btn2" onClick={close}>Close</button></div></Modal>;
+};
+const Ctx=React.createContext();
+const MailBox=()=>{const{S,setS,close,groups,rem,lk,cp,sent,L}=React.useContext(Ctx),comms=S.comms,theme=S.theme,ann=S.ann;const[c,setC]=useState({to:"",sub:"",body:""}),[ld,setLd]=useState(S.mail.lead),[sg,setSg]=useState(S.mail.sig),e={to:addrs(c.to),sub:c.sub,body:c.body+(c.body?"\n\n"+sg:"")},l=lk(e);
+    return <Modal t="Email notifications" x={()=>close()}><h4 className="font-bold text-sm mb-1">Reminders ready to send ({groups.g.length})</h4>
+    {groups.g.map(g=>{const e=rem(g),l=lk(e);return <div key={g.c.id} className="border rounded p-2 mb-2 text-sm"><b>{g.c.name}</b><div className="text-xs text-slate-500">To: {e.to}</div>{g.l.map(x=><div key={x.id}>• {x.type} {x.number} – {x.title} <Pill c={x.i.over?"bad":"p"}>{dtxt(x.i)}</Pill></div>)}
+      <div className="flex flex-wrap gap-2 mt-2"><a className="btn" target="_blank" rel="noopener" href={l.gm}>Open in Gmail</a><a className="btn2" href={l.app}>Email app</a><button className="btn2" onClick={()=>cp(e)}>Copy</button><button className="btn2" onClick={()=>{sent(g);alert("Marked as sent.")}}>Mark as sent</button></div></div>})}
+    {!groups.g.length&&<p className="text-sm text-slate-500">Nothing due within {L} day(s) for a committee with an email.</p>}
+    {groups.no.length>0&&<p className="text-xs text-amber-700">No email set for: {groups.no.join(", ")}</p>}
+    <h4 className="font-bold text-sm mt-4 mb-1">Send a message</h4><div className="grid grid-cols-2 gap-2">
+    <label className="text-xs text-slate-500">Committee<select className="w-full border rounded px-2 py-1.5 text-sm text-black bg-white" onChange={ev=>{const k=comms.find(z=>z.id===ev.target.value);if(k)setC({...c,to:addrs(k.email)})}}><option value="">—</option>{comms.filter(k=>addrs(k.email)).map(k=><option key={k.id} value={k.id}>{k.name}</option>)}</select></label>
+    <In l="To" value={c.to} onChange={ev=>setC({...c,to:ev.target.value})}/><div className="col-span-2"><In l="Subject" value={c.sub} onChange={ev=>setC({...c,sub:ev.target.value})}/></div><div className="col-span-2"><TA l="Message" value={c.body} onChange={ev=>setC({...c,body:ev.target.value})}/></div></div>
+    <div className="flex gap-2 mt-2"><a className="btn" target="_blank" rel="noopener" href={l.gm}>Open in Gmail</a><a className="btn2" href={l.app}>Email app</a><button className="btn2" onClick={()=>cp(e)}>Copy</button></div>
+    <h4 className="font-bold text-sm mt-4 mb-1">Settings</h4><div className="grid grid-cols-2 gap-2"><In l="Remind days before deadline" type="number" min="1" max="30" value={ld} onChange={ev=>setLd(ev.target.value)}/><In l="Signature" value={sg} onChange={ev=>setSg(ev.target.value)}/></div>
+    <Foot x={()=>close()} ok={()=>{setS(s=>({...s,mail:{lead:Math.min(30,Math.max(1,+ld||3)),sig:sg}}));close()}} label="Save settings"/></Modal>};
+const ThemeBox=()=>{const{S,setS,close,groups,rem,lk,cp,sent,L}=React.useContext(Ctx),comms=S.comms,theme=S.theme,ann=S.ann;const[t,setT]=useState(theme),b=k=>({value:t[k]||"",onChange:e=>setT({...t,[k]:e.target.value})}),col=(l,k,d)=><label className="text-xs text-slate-500">{l}<input type="color" className="w-full h-9" value={t[k]||d} onChange={e=>setT({...t,[k]:e.target.value})}/></label>;
+    const file=e=>{const f=e.target.files[0];if(!f)return;if(f.size>1.5e6)return alert("Use an image under 1.5 MB.");const r=new FileReader();r.onload=()=>setT({...t,img:r.result});r.readAsDataURL(f)};
+    useEffect(()=>{setS(s=>({...s,theme:t}));},[t]);  /* live preview */
+    return <Modal t="Theme editor" x={()=>close()}><div className="grid grid-cols-2 gap-3">{col("Background color","bg","#f4f2ee")}{col("Text color","ink","#191919")}{col("Button color","acc","#0a66c2")}{col("Button text color","btn","#ffffff")}
+      <label className="text-xs text-slate-500">Font<select className="w-full border rounded px-2 py-1.5 text-sm text-black bg-white" {...b("font")}>{Object.entries(FONTS).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+      <label className="text-xs text-slate-500">Button corners<select className="w-full border rounded px-2 py-1.5 text-sm text-black bg-white" {...b("rad")}><option value="">Pill</option><option value="soft">Rounded</option><option value="sq">Square</option></select></label>
+      <label className="col-span-2 text-xs text-slate-500">Background image<input type="file" accept="image/*" onChange={file} className="block"/></label></div>
+      <div className="flex gap-2 mt-4"><button className="btn2" onClick={()=>setT({})}>Reset</button><span className="flex-1"/><button className="btn" onClick={()=>close()}>Done</button></div></Modal>};
+const PassBox=()=>{const{S,setS,close,groups,rem,lk,cp,sent,L}=React.useContext(Ctx),comms=S.comms,theme=S.theme,ann=S.ann;const[a,setA]=useState(""),[u,setU]=useState("");return <Modal t="Passcodes" x={()=>close()}><div className="grid gap-3"><In l="New administrator passcode (min 4)" type="password" value={a} onChange={e=>setA(e.target.value)}/><In l="New user passcode (blank = unchanged)" type="password" value={u} onChange={e=>setU(e.target.value)}/>
+    <button className="btn2" onClick={()=>{setS(s=>({...s,auth:{...s.auth,user:""}}));alert("User passcode removed.")}}>Remove user passcode</button></div>
+    <Foot x={()=>close()} ok={async()=>{if(a&&a.length<4)return alert("Minimum 4 characters.");const A=a?await sha(a):S.auth.admin,U=u?await sha(u):S.auth.user;setS(s=>({...s,auth:{admin:A,user:U}}));close()}}/></Modal>};
+const AnnBox=()=>{const{S,setS,close,groups,rem,lk,cp,sent,L}=React.useContext(Ctx),comms=S.comms,theme=S.theme,ann=S.ann;const[t,setT]=useState(ann.join("\n"));return <Modal t="Edit announcements" x={()=>close()}><TA l="One announcement per line" value={t} onChange={e=>setT(e.target.value)}/><Foot x={()=>close()} ok={()=>{setS(s=>({...s,ann:t.split("\n").map(z=>z.trim()).filter(Boolean)}));close()}}/></Modal>};
+
+
+const Upload=()=>{
+  const{S,put,close}=React.useContext(Ctx),[rows,setRows]=useState([]);
+  const take=async fs=>{const out=[];for(const f of fs){let sub="",from="",dt="";
+    if(/\.eml$/i.test(f.name)){const t=(await f.text()).split(/\r?\n\r?\n/)[0].replace(/\r?\n[ \t]+/g," "),h=n=>(t.match(new RegExp("^"+n+":\\s*(.*)$","im"))||[])[1]||"";sub=h("Subject");from=h("From");const d=new Date(h("Date"));dt=isNaN(d)?"":d.toISOString().slice(0,10)}
+    const base=f.name.replace(/\.[^.]+$/,"");out.push({f,type:guess(sub+" "+base),number:((sub||base).match(/\b\d{4}-\d{1,4}\b/)||[])[0]||"",title:sub||base.replace(/[_-]+/g," "),author:from,committee:"",deadline:"",dateFiled:dt||today()})}
+    setRows(r=>[...r,...out])};
+  const set=(i,k,v)=>setRows(r=>r.map((x,j)=>j===i?{...x,[k]:v}:x));
+  const add=async()=>{for(const r of rows){const id="f"+Date.now()+Math.random().toString(36).slice(2,6);
+    try{await fput(id,r.f)}catch(e){alert("Could not store "+r.f.name+" (browser storage blocked).");continue}
+    put("recs",{type:r.type,number:r.number,title:r.title,author:r.author,committee:r.committee,deadline:r.deadline,dateFiled:r.dateFiled,status:"Received",fileId:id,fileName:r.f.name,history:[{date:today(),status:"Received",note:"Uploaded from file "+r.f.name}]})}close()};
+  return <Modal t="Upload from email / files" x={close}>
+    <label onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();take([...e.dataTransfer.files])}} className="block border-2 border-dashed rounded-lg p-4 text-center text-sm text-slate-500 cursor-pointer hover:bg-slate-50"><Ic n="Upload" s={22}/><div className="font-semibold text-black">Drop files here or click to choose</div>Attachments saved from an email (PDF, Word, photos) or the email itself (.eml)
+      <input type="file" multiple className="hidden" accept=".pdf,.doc,.docx,.eml,.txt,image/*" onChange={e=>{take([...e.target.files]);e.target.value=""}}/></label>
+    {rows.length>0&&<p className="text-xs text-slate-500 mt-2">The type and number are guessed from the file name or email subject. Please check each one.</p>}
+    {rows.map((r,i)=><div key={i} className="border rounded p-2 mt-2"><div className="flex justify-between text-sm font-semibold"><span><Ic n="Paperclip" s={13}/> {r.f.name}</span><button onClick={()=>setRows(rows.filter((_,j)=>j!==i))}><Ic n="X" s={14}/></button></div>
+      <div className="grid grid-cols-2 gap-2 mt-1"><Sel l="Measure type" o={TYPES} value={r.type} onChange={e=>set(i,"type",e.target.value)}/><In l="Measure No." value={r.number} onChange={e=>set(i,"number",e.target.value)}/>
+      <div className="col-span-2"><In l="Title" value={r.title} onChange={e=>set(i,"title",e.target.value)}/></div><In l="Committee" list="cl2" value={r.committee} onChange={e=>set(i,"committee",e.target.value)}/><In l="Deadline" type="date" value={r.deadline} onChange={e=>set(i,"deadline",e.target.value)}/></div></div>)}
+    <datalist id="cl2">{S.comms.map(c=><option key={c.id}>{c.name}</option>)}</datalist>
+    <Foot x={close} ok={()=>rows.length?add():alert("Choose at least one file.")} label={`Add ${rows.length||""} to tracker`}/></Modal>;
+};
+const Archive=({recs,x})=>{
+  const[open,setOpen]=useState({}),L=recs.filter(r=>r.status==="Archived"&&AR.includes(r.type));
+  const zip=async(list,name)=>{if(!window.JSZip)return alert("The ZIP tool didn't load. Download the files one by one.");
+    const z=new JSZip(),c=v=>'"'+String(v??"").replace(/"/g,'""')+'"';let idx="Type,Number,Title,Committee,Date Filed,File\r\n";
+    for(const r of list){let fn="";if(r.fileId){try{const b=await fget(r.fileId);if(b){fn=`${r.type}/${r.number||"no-number"}-${r.fileName}`.replace(/[\\:*?"<>|]/g,"_");z.file(fn,b)}}catch(e){}}idx+=[r.type,r.number,r.title,r.committee,r.dateFiled,fn].map(c).join(",")+"\r\n"}
+    z.file("index.csv","\ufeff"+idx);saveBlob(await z.generateAsync({type:"blob"}),name)};
+  return <><Bar t="Archive – Ordinances & Resolutions" x={x}/>
+    <div className="flex gap-2 mb-2 items-center"><button className="btn" onClick={()=>zip(L,"sb-matanao-archive.zip")}><Ic n="Download"/> Download all (ZIP)</button><span className="text-xs text-slate-500">{L.length} archived record(s). Use <b>Archive</b> on a record to move it here.</span></div>
+    {AR.map(t=>{const l=L.filter(r=>r.type===t);return <div key={t} className="bg-white rounded-lg border mb-2"><button className="w-full flex justify-between p-3 font-semibold" onClick={()=>setOpen({...open,[t]:!open[t]})}><span><Ic n="Folder" s={18}/> {t}s</span><span className="text-slate-500">{l.length} {open[t]?"▲":"▼"}</span></button>
+      {open[t]&&<div className="border-t">{l.map(r=><div key={r.id} className="flex items-center gap-2 px-3 py-2 border-b text-sm"><div className="flex-1 min-w-0"><b>{r.number||"No number"}</b> – {r.title}<div className="text-xs text-slate-500">{r.committee||"No committee"} · filed {fmt(r.dateFiled)}</div></div>
+        {r.fileId?<button className="btn2" onClick={()=>dlFile(r)}><Ic n="Download" s={14}/> Download</button>:<span className="text-xs text-slate-400">No file</span>}</div>)}
+        {!l.length&&<p className="p-3 text-xs text-slate-500">Empty folder.</p>}{l.length>0&&<div className="p-2"><button className="btn2" onClick={()=>zip(l,`${t.replace(/\s/g,"-")}-archive.zip`)}>Download this folder (ZIP)</button></div>}</div>}</div>})}</>;
+};
+
+function App(){
+  const[S,setS]=useLS("sbm_standalone_v1",DEF);
+  const[lrole,setRole]=useState(()=>{try{return sessionStorage.getItem("sbm_role")}catch(e){return null}});
+  const[fuser,setFuser]=useState(null),[authReady,setAuthReady]=useState(!fdb),[roles,setRoles]=useState({}),[guestMode,setGuestMode]=useState(false);
+  useEffect(()=>{if(!fdb)return;return firebase.auth().onAuthStateChanged(x=>{setFuser(x);setAuthReady(true)})},[]);
+  useEffect(()=>{if(!fdb)return;if(!fuser){setRoles({});return}const r=fdb.ref(SYNC_ROOM+"/roles"),h=r.on("value",sn=>setRoles(sn.val()||{}),()=>{});return()=>r.off("value",h)},[fuser]);
+  const me=(fuser?.email||"").toLowerCase(),isMain=!!(fdb&&fuser?.emailVerified&&me===MAIN_ADMIN.toLowerCase());
+  const role=!fdb?lrole:!fuser?(guestMode?"guest":null):!fuser.emailVerified?null:isMain?"admin":roles[ekey(me)]==="admin"?"admin":roles[ekey(me)]==="user"?"user":null;
+  const[view,setView]=useState("docs"),[menu,setMenu]=useState(false),[q,setQ]=useState(""),[tf,setTf]=useState(""),[gf,setGf]=useState(""),[sf,setSf]=useState("");
+  const[m,setM]=useState(null),[openH,setOpenH]=useState({}),[pop,setPop]=useState(true),[lastN,setLastN]=useState(-1);
+  const admin=role==="admin",guest=role==="guest",L=+S.mail.lead||3,{recs,comms,evs,ann,theme}=S;
+  const up=(k,fn)=>setS(s=>({...s,[k]:fn(s[k])})),put=(k,o)=>guest?0:up(k,a=>o.id?a.map(x=>x.id===o.id?o:x):[...a,{...o,id:Date.now()+Math.random().toString(36).slice(2,6)}]),del=(k,id)=>guest?0:up(k,a=>a.filter(x=>x.id!==id));
+  const signIn=r=>{try{sessionStorage.setItem("sbm_role",r)}catch(e){}setRole(r)};
+  const signOut=()=>{if(fdb){firebase.auth().signOut();setGuestMode(false)}try{sessionStorage.removeItem("sbm_role")}catch(e){}setRole(null);setM(null)};
+  useEffect(()=>{const t=theme,r=document.documentElement.style,b=document.body.style;r.setProperty("--acc",t.acc||"#0a66c2");r.setProperty("--onacc",t.btn||"#ffffff");r.setProperty("--ink",t.ink||"#191919");r.setProperty("--bg",t.bg||"#f4f2ee");
+    r.setProperty("--r",{sq:"4px",soft:"10px",pill:"999px"}[t.rad]||"999px");b.fontFamily=t.font||"";b.backgroundImage=t.img?`url(${t.img})`:"none";b.backgroundSize="cover";b.backgroundAttachment="fixed"},[theme]);
+  const alerts=recs.map(x=>({x,i:due(x,L)})).filter(o=>o.i&&(o.i.over||o.i.near)).sort((a,b)=>a.i.d-b.i.d),n=alerts.length,over=alerts.filter(o=>o.i.over).length;
+  useEffect(()=>{if(role){if(n>lastN)setPop(true);setLastN(n)}},[n,role]);
+  useEffect(()=>{const h=e=>{if(e.key==="Escape"){if(menu)setMenu(false);else if(!m&&view!=="docs")setView("docs")}};window.addEventListener("keydown",h);return()=>window.removeEventListener("keydown",h)},[menu,m,view]);
+
+  /* ---- Firebase real-time sync ---- */
+  const sync=useRef({recs:{},comms:{},evs:{},ann:"",theme:"",mail:"",auth:""}),ready=useRef(false),[net,setNet]=useState(fdb?"offline":"local");
+  const apply=v=>{
+    if(!ready.current&&!v){ready.current=true;setS(s=>({...s}));return}   /* empty cloud: upload what this device already has */
+    v=v||{};const pj=x=>{try{return JSON.parse(x)}catch(e){return null}},col=o=>Object.entries(o||{}).map(([id,x])=>{const d=pj(x);return d&&{...d,id}}).filter(Boolean),mp=a=>Object.fromEntries(a.map(x=>[x.id,JSON.stringify(x)]));
+    const c={recs:col(v.recs),comms:col(v.comms),evs:col(v.evs)},st=v.set||{},ann=pj(st.ann)||[],theme=pj(st.theme)||{},mail=pj(st.mail)||DEF.mail,auth=pj(st.auth)||DEF.auth;
+    sync.current={recs:mp(c.recs),comms:mp(c.comms),evs:mp(c.evs),ann:JSON.stringify(ann),theme:JSON.stringify(theme),mail:JSON.stringify(mail),auth:JSON.stringify(auth)};
+    ready.current=true;setS(s=>({...s,...c,ann,theme,mail,auth}))};
+  useEffect(()=>{if(!fdb)return;const c=fdb.ref(".info/connected"),h=c.on("value",sn=>setNet(sn.val()?"synced":"offline"));return()=>c.off("value",h)},[]);
+  useEffect(()=>{if(!fdb)return;const r=fdb.ref(ROOT),h=r.on("value",sn=>apply(sn.val()),e=>alert("Firebase could not read your data: "+e.message+"\nCheck your database rules."));return()=>r.off("value",h)},[]);
+  useEffect(()=>{if(!fdb||!ready.current||(role!=="admin"&&role!=="user"))return;
+    const t=setTimeout(()=>{const cur=sync.current,up={};
+      for(const k of(role==="admin"?["recs","comms","evs"]:["recs"])){const now={};S[k].forEach(x=>{now[x.id]=JSON.stringify(x)});
+        for(const id in now)if(cur[k][id]!==now[id]){const{id:_,...d}=JSON.parse(now[id]);up[k+"/"+id]=JSON.stringify(d)}
+        for(const id in cur[k])if(!(id in now))up[k+"/"+id]=null;cur[k]=now}
+      for(const k of(role==="admin"?["ann","theme","mail","auth"]:[])){const j=JSON.stringify(S[k]);if(cur[k]!==j){cur[k]=j;up["set/"+k]=j}}
+      if(Object.keys(up).length)fdb.ref(ROOT).update(up).catch(e=>alert("Not saved to Firebase: "+e.message+"\n\nSign in with an approved Google account (the main administrator is "+MAIN_ADMIN+") and make sure the rules are published."))},600);
+    return()=>clearTimeout(t)},[S,role]);
+  const list=recs.filter(x=>(!tf||x.type===tf)&&(!gf||GROUPS[gf].includes(x.type))&&(!sf||(sf==="hold"?x.halted:x.status===sf))&&(!q||JSON.stringify(x).toLowerCase().includes(q.toLowerCase()))).sort((a,b)=>(b.dateFiled||"").localeCompare(a.dateFiled||""));
+  const cnt=t=>recs.filter(x=>x.type===t).length,gl=a=>a.reduce((s,t)=>s+cnt(t),0);
+  const save=r=>{put("recs",r);setM(null)};
+  const halt=x=>{const why=prompt("Reason for halting this measure?");if(why===null)return;put("recs",{...x,halted:true,haltReason:why,haltDate:today(),history:[...(x.history||[]),{date:today(),status:"On hold",note:"Halted: "+why}]})};
+  const cont=x=>put("recs",{...x,halted:false,history:[...(x.history||[]),{date:today(),status:x.status,note:"Continued – resumed from hold"}]});
+  const csv=()=>{const c=v=>'"'+String(v??"").replace(/"/g,'""')+'"',rows=[["Measure Type","Measure No.","Title","Author","Committee Name","Date Started/Filed","Session","Deadline","Status","On Hold","Remarks"],...list.map(x=>[x.type,x.number,x.title,x.author,x.committee,x.dateFiled,x.session,x.deadline,x.status,x.halted?"Yes":"",x.remarks])];
+    const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+rows.map(r=>r.map(c).join(",")).join("\r\n")],{type:"text/csv"}));a.download="sb-matanao-records.csv";a.click()};
+  const exportJSON=()=>{const{auth,...rest}=S;saveBlob(new Blob([JSON.stringify({app:"sbm",version:1,exported:new Date().toISOString(),...rest},null,2)],{type:"application/json"}),`sb-matanao-backup-${today()}.json`)};
+  const importJSON=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;
+    try{const d=JSON.parse(await f.text());if(d.app!=="sbm"||!Array.isArray(d.recs))throw 0;
+      if(!confirm(`Replace the current data with this backup (${d.recs.length} records)? On synced devices this replaces the data everywhere.`))return;
+      const fix=a=>(a||[]).map(x=>({...x,id:x.id||Date.now()+Math.random().toString(36).slice(2,6)}));
+      setS(s=>({...s,recs:fix(d.recs),comms:fix(d.comms),evs:fix(d.evs),ann:d.ann||[],theme:d.theme||{},mail:d.mail||s.mail}));alert("Backup imported.")}
+    catch(err){alert("That file is not a valid backup.")}};
+
+  /* email */
+  const groups=(()=>{const by={},no=new Set();alerts.forEach(({x,i})=>{const c=comms.find(c=>c.name.toLowerCase()===(x.committee||"").toLowerCase());if(!c||!addrs(c.email)){no.add(x.committee||"(no committee)");return}(by[c.id]=by[c.id]||{c,l:[]}).l.push({...x,i})});return{g:Object.values(by),no:[...no]}})();
+  const rem=g=>({to:addrs(g.c.email),sub:`[SB Matanao] Deadline reminder – ${g.c.name}`,body:`Good day${g.c.chair?", "+g.c.chair:""},\n\nThe following measure(s) under the ${g.c.name} are due within ${L} day(s) or already overdue:\n\n`+g.l.map((x,k)=>`${k+1}. ${x.type} ${x.number||""} – ${x.title}\n   Deadline: ${fmt(x.deadline)} (${dtxt(x.i)})`).join("\n\n")+`\n\nKindly act on these at your earliest convenience.\n\nThank you.\n${S.mail.sig||""}`});
+  const lk=e=>{const u=encodeURIComponent;return{gm:`https://mail.google.com/mail/?view=cm&fs=1&to=${u(e.to)}&su=${u(e.sub)}&body=${u(e.body)}`,app:`mailto:${e.to}?subject=${u(e.sub)}&body=${u(e.body)}`}};
+  const cp=e=>navigator.clipboard.writeText(`To: ${e.to}\nSubject: ${e.sub}\n\n${e.body}`).then(()=>alert("Copied."),()=>alert("Copy not available."));
+  const sent=g=>g.l.forEach(x=>{const r=recs.find(z=>z.id===x.id);put("recs",{...r,history:[...(r.history||[]),{date:today(),status:"Reminder",note:"Deadline reminder emailed to "+rem(g).to}]})});
+
+  if(!role){if(fdb){if(!authReady)return <div className="p-10 text-center">Loading…</div>;return <FbLogin fuser={fuser} guest={()=>setGuestMode(true)} out={()=>firebase.auth().signOut()}/>}return <Login S={S} setS={setS} ok={signIn}/>}
+  const tabC="flex flex-col items-center px-3 py-1 text-xs font-semibold border-b-2 ";
+  return <Ctx.Provider value={{S,setS,put,roles,close:()=>setM(null),groups,rem,lk,cp,sent,L}}><div className="pb-14">
+    {menu&&<div className="fixed inset-0 z-20" onClick={()=>setMenu(false)}/>}
+    <nav className="bg-white border-b sticky top-0 z-30"><div className="max-w-6xl mx-auto px-3 py-1.5 flex flex-wrap items-center gap-2">
+      <div className="w-8 h-8 rounded bg-[var(--acc)] text-white grid place-items-center font-extrabold flex-none">SB</div>
+      <div className="flex items-center gap-1 bg-slate-100 rounded px-2 flex-1 max-w-xs min-w-[120px]"><Ic n="Search"/><input value={q} onChange={e=>setQ(e.target.value)} placeholder="Search records" className="bg-transparent py-1.5 w-full outline-none text-sm"/></div>
+      <div className="flex-none"><button onClick={()=>setMenu(!menu)} className={tabC+(view==="docs"?"border-[var(--acc)]":"border-transparent text-slate-500")}><Ic n="FolderOpen" s={20}/><span className="max-w-[110px] truncate">{tf||gf||"Documents"} ▾</span></button>
+        {menu&&<div className="absolute left-3 right-3 top-full mt-1 mx-auto max-w-4xl bg-white text-black border rounded-lg shadow-xl p-2 z-50 md:grid md:grid-cols-3 md:gap-x-3">
+          <button className="w-full flex justify-between px-4 py-1.5 font-bold hover:bg-slate-100 md:col-span-3" onClick={()=>{setTf("");setGf("");setView("docs");setMenu(false)}}>All documents<i className="text-slate-400">{recs.length}</i></button>
+          {Object.entries(GROUPS).map(([g,ts])=><div key={g} className="border-t mt-1"><button className="w-full flex justify-between px-4 pt-2 font-bold text-[var(--acc)]" onClick={()=>{setGf(g);setTf("");setView("docs");setMenu(false)}}>{g}<i className="text-slate-400">{gl(ts)}</i></button>
+            {ts.map(t=><button key={t} className="w-full flex justify-between pl-6 pr-4 py-1 hover:bg-slate-100 text-sm" onClick={()=>{setTf(t);setGf("");setView("docs");setMenu(false)}}>{t}<i className="text-slate-400">{cnt(t)}</i></button>)}</div>)}</div>}</div>
+      <button className={tabC+(view==="cal"?"border-[var(--acc)]":"border-transparent text-slate-500")+" flex-none"} onClick={()=>setView("cal")}><Ic n="Calendar" s={20}/><span>Calendar</span></button>
+      <button className={tabC+(view==="com"?"border-[var(--acc)]":"border-transparent text-slate-500")+" flex-none"} onClick={()=>setView("com")}><Ic n="Users" s={20}/><span>Committees</span></button>
+      <button className={tabC+(view==="arc"?"border-[var(--acc)]":"border-transparent text-slate-500")+" flex-none"} onClick={()=>setView("arc")}><Ic n="Archive" s={20}/><span>Archive</span></button>
+      <span className="flex-1"/>
+      <button className={"relative btn2 flex-none "+(n?"pulse":"")} onClick={()=>setM({k:"al"})}><Ic n="Bell"/>{n>0&&<span className="absolute -top-1.5 -right-1.5 bg-red-600 text-white text-[11px] font-bold rounded-full min-w-[18px] h-[18px] leading-[18px] text-center px-1">{n>99?"99+":n}</span>}</button>
+      {admin&&<><button className="btn2 flex-none" title="Theme" onClick={()=>setM({k:"th"})}><Ic n="Palette"/></button><button className="btn2 flex-none" title="Email" onClick={()=>setM({k:"ml"})}><Ic n="Mail"/></button>{fdb?(isMain&&<button className="btn2 flex-none" title="Team access" onClick={()=>setM({k:"tm"})}><Ic n="Settings"/></button>):<button className="btn2 flex-none" title="Passcodes" onClick={()=>setM({k:"pw"})}><Ic n="Settings"/></button>}</>}
+      <button className="btn2 flex-none" onClick={signOut} title="Sign out"><Ic n="LogOut"/></button>
+      {!guest&&<><button className="btn2 flex-none" onClick={()=>setM({k:"up"})}><Ic n="Upload"/> Upload</button><button className="btn flex-none" onClick={()=>setM({k:"rec",r:{}})}>+ New</button></>}</div></nav>
+    {(ann.length>0||admin)&&<div className="fixed bottom-0 inset-x-0 z-30 bg-white text-black border-t shadow-[0_-2px_8px_rgba(0,0,0,.1)] flex items-center gap-2 px-3 py-1.5 text-sm" style={{paddingBottom:"calc(.375rem + env(safe-area-inset-bottom,0px))"}}><span className="bg-orange-700 text-white text-xs font-bold rounded px-2 py-0.5 flex-none"><Ic n="Megaphone" s={12}/> ANNOUNCEMENT</span>
+      <div className="tickw flex-1 overflow-hidden whitespace-nowrap min-w-0"><div className="tick" style={{animationDuration:Math.max(18,ann.join().length*.22)+"s"}}>{ann.join("   •   ")||"No announcements yet. Click Edit to post one."}</div></div>
+      {admin&&<button className="btn2 flex-none" onClick={()=>setM({k:"an"})}><Ic n="Pencil" s={13}/> Edit</button>}</div>}
+    <div title={fdb?(net==="synced"?"Connected to Firebase":"No connection to Firebase. Changes are kept on this device and sent when you are back online."):(FB_WHY||"Firebase is not connected.")+" Data is staying in this browser."} onClick={()=>!fdb&&alert((FB_WHY||"Firebase is not connected.")+"\n\nIf this message mentions nothing you recognise, the old index.html may still be on GitHub.")} className="fixed bottom-14 right-3 z-30 flex items-center gap-1.5 bg-white text-black border rounded-full px-3 py-1 text-xs font-semibold shadow"><span className={"w-2 h-2 rounded-full "+(net==="synced"?"bg-green-500":net==="offline"?"bg-amber-500":"bg-slate-400")}/>{net==="synced"?"Synced":net==="offline"?"Offline":"Local only"}</div>
+    {pop&&n>0&&<div role="alert" className="fixed top-16 right-3 z-40 bg-red-600 text-white rounded-lg p-3 shadow-2xl max-w-xs"><div className="font-bold">🚨 {n} measure{n===1?"":"s"} need attention</div><div className="text-sm">{[over?over+" overdue":"",n-over?(n-over)+` due within ${L} days`:""].filter(Boolean).join(" · ")}</div>
+      <div className="flex gap-2 mt-2"><button className="border border-white/60 rounded-full px-3" onClick={()=>{setPop(false);setM({k:"al"})}}>View</button><button className="border border-white/60 rounded-full px-3" onClick={()=>setPop(false)}>✕</button></div></div>}
+    <div className="max-w-6xl mx-auto p-3 grid gap-4 md:grid-cols-[minmax(0,1fr)_280px] lg:grid-cols-[225px_minmax(0,1fr)_300px] items-start"><aside className="hidden lg:block sticky top-20"><div className="bg-white rounded-lg border overflow-hidden text-center pb-3"><div className="h-14" style={{background:"linear-gradient(120deg,#0a66c2,#378fe9 60%,#c99a2e)"}}/><div className="w-16 h-16 rounded-full bg-[var(--acc)] text-white text-xl font-extrabold grid place-items-center border-2 border-white -mt-8 mx-auto">SB</div><h3 className="font-bold px-2 mt-1">Sangguniang Bayan of Matanao</h3><p className="text-xs text-slate-500">Davao del Sur, Philippines</p><p className="text-[11px] text-slate-400 mb-2">{fdb?`☁ Firebase sync${fuser?" · "+fuser.email:""}${isMain?" · Main administrator":""}`:"This browser only"}</p>
+      {[["Total records",recs.length],["In process",recs.filter(x=>SC[x.status]==="p"&&!x.halted).length],["Approved / adopted",recs.filter(x=>SC[x.status]==="ok").length],["On hold",recs.filter(x=>x.halted).length],["Archived",recs.filter(x=>x.status==="Archived").length]].map(([l,v])=><div key={l} className="flex justify-between px-4 py-0.5 text-xs text-slate-500">{l}<b className="text-[var(--acc)]">{v}</b></div>)}</div></aside>
+      <main>
+      {view==="docs"&&<>
+        <div className={"bg-white rounded-lg border p-3 mb-2"+(guest?" hidden":"")}><div className="flex gap-2 items-center"><div className="w-11 h-11 rounded-full bg-[var(--acc)] text-white font-bold grid place-items-center flex-none">SB</div><button className="flex-1 text-left border rounded-full px-4 py-2.5 text-slate-500 font-semibold hover:bg-slate-50" onClick={()=>setM({k:"rec",r:{}})}>Add a legislative record…</button></div>
+          <div className="flex flex-wrap gap-1 mt-2"><button className="px-3 py-1.5 rounded font-semibold text-slate-600 hover:bg-slate-100" onClick={()=>setM({k:"up"})}><Ic n="Paperclip"/> Upload from email</button><button className="px-3 py-1.5 rounded font-semibold text-slate-600 hover:bg-slate-100" onClick={()=>setView("arc")}><Ic n="Archive"/> Archive</button>
+            <button className="px-3 py-1.5 rounded font-semibold text-slate-600 hover:bg-slate-100" onClick={exportJSON}><Ic n="Download"/> Export Backup (JSON)</button>
+            {admin&&<label className="px-3 py-1.5 rounded font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"><Ic n="Upload"/> Import Backup<input type="file" accept=".json,application/json" className="hidden" onChange={importJSON}/></label>}</div></div>
+        <div className="bg-white rounded-lg border p-3 mb-2 flex flex-wrap gap-2 items-center"><select value={sf} onChange={e=>setSf(e.target.value)} className="border rounded px-2 py-1.5 text-sm bg-white"><option value="">All statuses</option><option value="hold">⏸ On hold</option>{STATUS.map(s=><option key={s[0]}>{s[0]}</option>)}</select>
+          {(tf||gf)&&<button className="btn2" onClick={()=>{setTf("");setGf("")}}>{tf||gf} ✕</button>}<span className="flex-1"/><button className="btn2" onClick={csv}><Ic n="Download"/> Export CSV</button></div>
+        {list.map(x=>{const i=due(x,L);return <article key={x.id} className="bg-white rounded-lg border mb-2"><div className="flex gap-3 p-3"><div className="w-11 h-11 rounded-full bg-[var(--acc)] text-white grid place-items-center font-bold flex-none text-sm">{x.type.split(/[\s-]+/).filter(w=>w!=="of").map(w=>w[0]).join("").slice(0,2).toUpperCase()}</div>
+          <div className="flex-1 min-w-0"><div className="font-semibold">{x.title}</div><div className="text-xs text-slate-500">Measure type: <b>{x.type}</b> · Measure No.: <b>{x.number||"—"}</b></div><div className="text-xs text-slate-500">Committee: <b>{x.committee||"—"}</b> · Deadline: <b>{fmt(x.deadline)}</b></div><div className="text-xs text-slate-500">Started / filed: <b>{fmt(x.dateFiled)}</b>{x.author&&" · "+x.author}</div>
+            {x.halted&&<div className="text-xs text-red-700 mt-1">⏸ On hold since {fmt(x.haltDate)} — {x.haltReason}</div>}{x.remarks&&<div className="text-sm mt-1">{x.remarks}</div>}{x.fileId&&<button className="text-xs text-[var(--acc)] font-semibold mt-1" onClick={()=>dlFile(x)}><Ic n="Paperclip" s={12}/> {x.fileName}</button>}
+            {openH[x.id]&&<ul className="mt-2 border-l-2 pl-3 text-xs">{(x.history||[]).slice().reverse().map((h,k)=><li key={k}><b>{h.status}</b> · {fmt(h.date)} {h.note}</li>)}</ul>}</div>
+          <div className="flex flex-col items-end gap-1">{i&&(i.over||i.near)&&<Pill c={i.over?"bad":"p"}>⏰ {dtxt(i)}</Pill>}{x.halted&&<Pill c="bad">⏸ On hold</Pill>}<Pill c={SC[x.status]}>{x.status}</Pill></div></div>
+          <div className="flex flex-wrap border-t text-sm font-semibold text-slate-600">{!guest&&<button className="flex-1 py-2 hover:bg-slate-50" onClick={()=>setM({k:"rec",r:x})}>Edit</button>}<button className="flex-1 py-2 hover:bg-slate-50" onClick={()=>setOpenH({...openH,[x.id]:!openH[x.id]})}>History ({(x.history||[]).length})</button>
+            {!guest&&(x.halted?<button className="flex-1 py-2 text-green-700 hover:bg-slate-50" onClick={()=>cont(x)}>▶ Continue</button>:<button className="flex-1 py-2 hover:bg-slate-50" onClick={()=>halt(x)}>⏸ Halt</button>)}
+            {!guest&&AR.includes(x.type)&&x.status!=="Archived"&&<button className="flex-1 py-2 hover:bg-slate-50" onClick={()=>put("recs",{...x,status:"Archived",history:[...(x.history||[]),{date:today(),status:"Archived",note:"Moved to archive"}]})}>Archive</button>}{admin&&<button className="flex-1 py-2 text-red-700 hover:bg-slate-50" onClick={()=>{if(confirm("Delete this record?")){x.fileId&&fdel(x.fileId);del("recs",x.id)}}}>Delete</button>}</div></article>})}
+        {!list.length&&<div className="bg-white rounded-lg border p-8 text-center text-slate-500">No records yet. Click <b>+ New</b> to add one.</div>}</>}
+      {view==="arc"&&<Archive recs={recs} x={()=>setView("docs")}/>}
+      {view==="cal"&&<><Bar t="Calendar" x={()=>setView("docs")}/><Cal evs={evs} admin={admin} open={e=>setM({k:"ev",r:e})}/></>}
+      {view==="com"&&<><Bar t="Committees & Members" x={()=>setView("docs")}/>{admin&&<div className="flex gap-2 mb-2"><button className="btn" onClick={()=>setM({k:"cm",r:{}})}>+ Add committee</button></div>}
+        {comms.map(c=><div key={c.id} className="bg-white rounded-lg border p-3 mb-2"><div className="font-semibold">{c.name}</div><div className="text-xs text-slate-500">Chairperson: <b>{c.chair||"—"}</b> · Vice-Chairperson: <b>{c.vice||"—"}</b></div><div className="text-xs text-slate-500">✉ {c.email||"No email set"}</div>
+          <div className="text-xs mt-1">Members ({(c.members||[]).length}): {(c.members||[]).map(x=><span key={x} className="inline-block bg-slate-100 rounded-full px-2 mr-1">{x}</span>)}</div>
+          <div className="flex gap-2 mt-2"><button className="btn2" onClick={()=>{setQ(c.name);setTf("");setGf("");setView("docs")}}>Measures ({recs.filter(x=>(x.committee||"").toLowerCase()===c.name.toLowerCase()).length})</button>
+            {admin&&<><button className="btn2" onClick={()=>setM({k:"cm",r:c})}>Edit</button><button className="btn2 text-red-700" onClick={()=>confirm("Delete committee?")&&del("comms",c.id)}>Delete</button></>}</div></div>)}
+        {!comms.length&&<div className="bg-white rounded-lg border p-8 text-center text-slate-500">No committees yet.</div>}</>}
+    </main>
+    <aside className="hidden md:block"><div className="bg-white rounded-lg border mb-2"><h4 className="font-bold p-3 pb-1">⏰ Deadlines</h4>{alerts.slice(0,6).map(({x,i})=><div key={x.id} className="px-3 py-1.5 border-t text-sm"><b>{x.title.slice(0,50)}</b><div className="text-xs text-slate-500">{x.committee||"No committee"} · <Pill c={i.over?"bad":"p"}>{dtxt(i)}</Pill></div></div>)}{!n&&<p className="px-3 pb-3 text-xs text-slate-500">No measures near or past deadline.</p>}</div>
+      <div className="bg-white rounded-lg border"><h4 className="font-bold p-3 pb-1">Upcoming schedule</h4>{evs.filter(e=>e.date>=today()).sort((a,b)=>a.date.localeCompare(b.date)).slice(0,5).map(e=><div key={e.id} className="px-3 py-1.5 border-t text-sm cursor-pointer" onClick={()=>setM({k:"ev",r:e})}><b>{e.title}</b><div className="text-xs text-slate-500">{e.category} · {fmt(e.date)} {e.start}{e.venue&&" · "+e.venue}</div></div>)}</div></aside></div>
+    {m?.k==="rec"&&<RecForm r={m.r} comms={comms} onSave={save} x={()=>setM(null)}/>}
+    {m?.k==="ev"&&<EvForm r={m.r} ro={!admin} onSave={o=>{put("evs",o);setM(null)}} onDel={id=>{del("evs",id);setM(null)}} x={()=>setM(null)}/>}
+    {m?.k==="cm"&&<ComForm r={m.r} onSave={o=>{put("comms",o);setM(null)}} x={()=>setM(null)}/>}
+    {m?.k==="al"&&<Modal t="Deadline alerts" x={()=>setM(null)}>{alerts.map(({x,i})=><div key={x.id} className="flex gap-3 py-2 border-t cursor-pointer" onClick={()=>setM({k:"rec",r:x})}><div className={`w-14 text-center ${i.over?"text-red-600":""}`}><b className="text-xl block">{Math.abs(i.d)}</b><span className="text-[10px] uppercase">{i.over?"days late":"days left"}</span></div><div><b>{x.title}</b><div className="text-xs text-slate-500">{x.type} {x.number} · {x.committee||"No committee"} · deadline {fmt(x.deadline)}</div></div></div>)}{!n&&<p>No measures are near or past their deadline. 🎉</p>}</Modal>}
+    {m?.k==="tm"&&<TeamBox/>}{m?.k==="up"&&<Upload/>}{m?.k==="ml"&&<MailBox/>}{m?.k==="th"&&<ThemeBox/>}{m?.k==="pw"&&<PassBox/>}{m?.k==="an"&&<AnnBox/>}
+  </div></Ctx.Provider>;
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
